@@ -1,4 +1,4 @@
-name: Build Linux ARM64 (perf/v1.8.0-all)
+name: Build Linux Release Packages (1.8.0-wong)
 
 on:
   push:
@@ -11,6 +11,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  RELEASE_TAG: v1.8.0-wong
 
 jobs:
   webui:
@@ -80,11 +81,11 @@ jobs:
         run: |
           set -euo pipefail
           DIR="target/aarch64-unknown-linux-gnu/release"
-          "$DIR/oxidns" --version
+          "$DIR/oxidns" --version | tee /dev/stderr | grep -q "1.8.0-wong"
           ldd "$DIR/oxidns" || true
           ls -lh "$DIR/oxidns"
 
-          ARCHIVE="oxidns-v1.8.0-perf-aarch64-unknown-linux-gnu.tar.gz"
+          ARCHIVE="oxidns-${RELEASE_TAG}-aarch64-unknown-linux-gnu.tar.gz"
           cp config.yaml LICENSE "$DIR"/
           rm -rf "$DIR/webui"
           cp -R webui/out "$DIR/webui"
@@ -95,9 +96,9 @@ jobs:
       - name: Upload archive artifact
         uses: actions/upload-artifact@v7
         with:
-          name: oxidns-v1.8.0-perf-aarch64-unknown-linux-gnu
+          name: oxidns-${{ env.RELEASE_TAG }}-aarch64-unknown-linux-gnu
           path: |
-            target/aarch64-unknown-linux-gnu/release/oxidns-v1.8.0-perf-aarch64-unknown-linux-gnu.tar.gz
+            target/aarch64-unknown-linux-gnu/release/oxidns-${{ env.RELEASE_TAG }}-aarch64-unknown-linux-gnu.tar.gz
             target/aarch64-unknown-linux-gnu/release/SHA256SUMS.txt
           retention-days: 30
           compression-level: 0
@@ -143,7 +144,7 @@ jobs:
           file "$DIR/oxidns" || true
           ls -lh "$DIR/oxidns"
 
-          ARCHIVE="oxidns-v1.8.0-perf-aarch64-unknown-linux-musl.tar.gz"
+          ARCHIVE="oxidns-${RELEASE_TAG}-aarch64-unknown-linux-musl.tar.gz"
           cp config.yaml LICENSE "$DIR"/
           rm -rf "$DIR/webui"
           cp -R webui/out "$DIR/webui"
@@ -154,10 +155,70 @@ jobs:
       - name: Upload archive artifact
         uses: actions/upload-artifact@v7
         with:
-          name: oxidns-v1.8.0-perf-aarch64-unknown-linux-musl
+          name: oxidns-${{ env.RELEASE_TAG }}-aarch64-unknown-linux-musl
           path: |
-            target/aarch64-unknown-linux-musl/release/oxidns-v1.8.0-perf-aarch64-unknown-linux-musl.tar.gz
+            target/aarch64-unknown-linux-musl/release/oxidns-${{ env.RELEASE_TAG }}-aarch64-unknown-linux-musl.tar.gz
             target/aarch64-unknown-linux-musl/release/SHA256SUMS.txt
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: error
+
+  build-amd64-musl:
+    name: Build full x86_64-unknown-linux-musl (static)
+    runs-on: ubuntu-latest
+    needs: webui
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-unknown-linux-musl-perf-all
+
+      - name: Download WebUI artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: webui-dist
+          path: webui/out
+
+      - name: Install cross
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+
+      - name: Build static release binary with cross
+        run: |
+          set -euo pipefail
+          cross build --locked --release \
+            --target x86_64-unknown-linux-musl \
+            --no-default-features --features full
+
+      - name: Smoke test binary and package archive
+        run: |
+          set -euo pipefail
+          DIR="target/x86_64-unknown-linux-musl/release"
+          "$DIR/oxidns" --version | tee /dev/stderr | grep -q "1.8.0-wong"
+          file "$DIR/oxidns" || true
+          ls -lh "$DIR/oxidns"
+
+          ARCHIVE="oxidns-${RELEASE_TAG}-x86_64-unknown-linux-musl.tar.gz"
+          cp config.yaml LICENSE "$DIR"/
+          rm -rf "$DIR/webui"
+          cp -R webui/out "$DIR/webui"
+          tar czf "$DIR/$ARCHIVE" -C "$DIR" oxidns config.yaml LICENSE webui
+          (cd "$DIR" && sha256sum "$ARCHIVE" oxidns > SHA256SUMS.txt)
+          cat "$DIR/SHA256SUMS.txt"
+
+      - name: Upload archive artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: oxidns-${{ env.RELEASE_TAG }}-x86_64-unknown-linux-musl
+          path: |
+            target/x86_64-unknown-linux-musl/release/oxidns-${{ env.RELEASE_TAG }}-x86_64-unknown-linux-musl.tar.gz
+            target/x86_64-unknown-linux-musl/release/SHA256SUMS.txt
           retention-days: 30
           compression-level: 0
           if-no-files-found: error
