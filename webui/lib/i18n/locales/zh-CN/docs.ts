@@ -9,6 +9,8 @@ export const zhCNDocs = {
       "- 类型：`string`；必填：是；默认值：无\n- 作用：指定处理该监听器全部请求的入口执行器，通常为sequence插件。\n- 配置要求：\n  - 必须引用已定义的执行器插件。\n  - 常见取值为某个 `sequence` 的 `tag`。\n- 运行影响：\n  - 所有进入当前 `udp_server` 的请求都会交由该执行器继续处理。\n  - 若引用不存在或类型错误，插件初始化将失败。",
     listen:
       "- 类型：`string`；必填：是；默认值：无\n- 作用：指定 UDP 监听地址。\n- 支持格式：\n  - `ip:port`\n  - `:port`\n- 运行影响：\n  - 决定监听器绑定的地址与端口。\n  - 地址无效、端口冲突或绑定失败时，监听器无法启动。",
+    workers:
+      "- 类型：`integer`；必填：否；默认值：Linux 下为 `available_parallelism().clamp(1, 8)`，其他平台及随机端口 `:0` 为 `1`\n- 作用：指定并发 `SO_REUSEPORT` UDP 接收循环数量。\n- 配置要求：\n  - 必须为大于等于 `1` 的整数。\n  - 大于 `1` 时要求操作系统支持 `SO_REUSEPORT`。\n- 运行影响：\n  - 在 Linux 等支持 `SO_REUSEPORT` 哈希分发的平台上，可并行分担高并发 UDP 收包压力。",
   },
   tcp_server: {
     entry:

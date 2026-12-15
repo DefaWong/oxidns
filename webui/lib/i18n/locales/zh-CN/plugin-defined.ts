@@ -38,6 +38,12 @@ export const zhCNPluginDefined = {
           description: "指定 UDP 监听地址。",
           example: "0.0.0.0:53",
         },
+        workers: {
+          label: "并发 Worker 数",
+          description:
+            "指定并发 SO_REUSEPORT UDP 接收循环数；省略时 Linux 默认按 CPU 核心数自动设为 1~8，其他平台或随机端口 :0 默认为 1。",
+          example: "4",
+        },
       },
       metrics: {
         labels: {

@@ -57,9 +57,20 @@ Listens for DNS over UDP and forwards requests to `entry`.
   - `:port` means dual-stack `[::]:port`; use `0.0.0.0:port` for IPv4-only.
   - Invalid addresses, port conflicts, or bind failures prevent startup.
 
+#### `workers`
+
+- Type: `integer`; Required: no; Default: `available_parallelism().clamp(1, 8)` on Linux, `1` on other platforms or ephemeral port `:0`
+- Purpose: Configures the number of concurrent `SO_REUSEPORT` UDP receive loops.
+- Example: `workers: 4`
+- Requirements:
+  - Must be an integer `>= 1`.
+  - Values greater than `1` require `SO_REUSEPORT` support on the host platform; ephemeral `:0` bindings always clamp to `1`.
+- Runtime impact:
+  - On platforms with kernel `SO_REUSEPORT` load balancing such as Linux, each worker owns its own UDP socket and receive loop, reducing single-socket contention and burst packet drops under high QPS.
+
 ### Behavior
 
-- Receives requests through a UDP socket.
+- Receives requests through UDP sockets configured with 4 MiB receive and send buffer hints (capped by OS limits such as `rmem_max` / `wmem_max`).
 - Windows listeners disable UDP port-unreachable notifications during initialization. A 10054 receive notification caused by a client closing its port does not produce a per-event WARN; other receive errors retain their warnings. If setting the socket option fails, startup logs one warning and the listener continues with notification classification.
 - Replies to queries sent to a local unicast address use the query's original destination IP and port as their source, including IPv4, IPv6, and dual-stack wildcard listeners.
 - Wildcard listeners require per-packet destination information from the operating system. If it cannot be enabled, initialization fails with a suggestion to bind an explicit IP, such as `192.168.1.1:53`. Configure separate listeners when multiple explicit addresses are needed.

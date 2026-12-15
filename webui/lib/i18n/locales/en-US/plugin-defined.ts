@@ -42,6 +42,12 @@ export const enUSPluginDefined = {
           description: "Specify the UDP listening address.",
           example: "0.0.0.0:53",
         },
+        workers: {
+          label: "Concurrent workers",
+          description:
+            "Number of concurrent SO_REUSEPORT UDP receive loops; defaults to available_parallelism().clamp(1, 8) on Linux and 1 on other platforms or ephemeral port :0.",
+          example: "4",
+        },
       },
       metrics: {
         labels: {

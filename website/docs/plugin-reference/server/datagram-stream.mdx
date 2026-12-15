@@ -57,9 +57,20 @@ import PluginAvailability from "@site/src/components/PluginAvailability";
   - `:port` 等价于双栈监听 `[::]:port`；如需 IPv4-only，请写 `0.0.0.0:port`。
   - 地址无效、端口冲突或绑定失败时，监听器无法启动。
 
+#### `workers`
+
+- 类型：`integer`；必填：否；默认值：Linux 下为 `available_parallelism().clamp(1, 8)`，其他平台及随机端口 `:0` 为 `1`
+- 作用：指定并发 `SO_REUSEPORT` UDP 接收循环数量。
+- 示例：`workers: 4`
+- 配置要求：
+  - 必须为大于等于 `1` 的整数。
+  - 配置大于 `1` 时要求操作系统支持 `SO_REUSEPORT`；绑定随机端口 `:0` 时始终收敛为 `1`。
+- 运行影响：
+  - 在 Linux 等支持 `SO_REUSEPORT` 哈希分发的平台上，每个 worker 各自持有独立 UDP socket 与接收循环，可显著降低高并发突发流量下的单 socket 排队与丢包。
+
 ### 行为说明
 
-- 使用 UDP socket 接收请求。
+- 使用 UDP socket 接收请求，并请求 4 MiB 的收发 socket 缓冲区（实际大小受系统 `rmem_max` / `wmem_max` 上限约束）。
 - Windows 监听器在初始化时关闭 UDP 端口不可达通知；客户端提前关闭端口产生的 10054 接收通知不会逐条记录 WARN，其他接收错误仍保留告警。若系统选项设置失败，启动时告警一次，监听器继续运行并对该通知分类处理。
 - 对发往本机单播地址的查询，回复使用请求原本的目标 IP 和端口作为源地址，包括通配监听下的 IPv4、IPv6 和双栈请求。
 - 通配监听需要系统提供逐包目标地址信息。若无法启用该功能，监听器初始化失败并提示绑定明确 IP；可改为 `192.168.1.1:53` 等具体地址，需要多个地址时分别配置监听实例。

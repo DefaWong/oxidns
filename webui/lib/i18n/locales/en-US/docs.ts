@@ -12,6 +12,8 @@ export const enUSDocs = {
       "- Type: `string`; Required: Yes; Default: None\n- Function: Specify the entry executor that handles all requests of the listener, usually the sequence plug-in.\n- Configuration requirements:\n  - Must reference a defined executor plugin.\n  - A common value is a `tag` of a certain `sequence`.\n- Operational impact:\n  - All requests entering the current `udp_server` will be handed over to this executor for continued processing.\n  - If the reference does not exist or is of the wrong type, plugin initialization will fail.",
     listen:
       "- Type: `string`; Required: Yes; Default: None\n- Function: Specify the UDP listening address.\n- Supported formats:\n  - `ip:port`\n  - `:port`\n- Operational impact:\n  - Determine the address and port to which the listener is bound.\n  - The listener cannot be started when the address is invalid, the port conflicts, or the binding fails.",
+    workers:
+      "- Type: `integer`; Required: No; Default: `available_parallelism().clamp(1, 8)` on Linux, `1` on other platforms or ephemeral port `:0`\n- Function: Specify the number of concurrent `SO_REUSEPORT` UDP receive loops.\n- Configuration requirements:\n  - Must be an integer >= `1`.\n  - Values greater than `1` require `SO_REUSEPORT` support on the host platform.\n- Operational impact:\n  - Scales UDP packet reception across multiple sockets on platforms with kernel `SO_REUSEPORT` load balancing such as Linux.",
   },
   tcp_server: {
     entry:
