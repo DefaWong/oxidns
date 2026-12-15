@@ -555,6 +555,9 @@ impl Cache {
                             stats.evicted, stats.before_len, stats.after_len
                         );
                     }
+                    if stats.total_removed() > 0 {
+                        crate::infra::system::reclaim_memory();
+                    }
                 }
             },
         )

@@ -27,6 +27,21 @@ pub fn unix_timestamp() -> u64 {
     AppClock::now_timestamp()
 }
 
+/// Hint the global allocator to purge unused heap pages back to the OS.
+#[inline]
+pub fn reclaim_memory() {
+    #[cfg(all(
+        not(target_env = "msvc"),
+        target_pointer_width = "64",
+        not(feature = "hotpath-alloc")
+    ))]
+    // SAFETY: `mi_collect(true)` is thread-safe and forces mimalloc to purge
+    // abandoned/freed pages back to the operating system.
+    unsafe {
+        libmimalloc_sys::mi_collect(true);
+    }
+}
+
 /// Resolve the system timezone, including OpenWrt's POSIX `/etc/TZ` file.
 ///
 /// An explicit `TZ` environment variable and the platform's native timezone
