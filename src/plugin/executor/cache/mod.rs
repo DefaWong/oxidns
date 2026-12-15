@@ -72,10 +72,10 @@ const MEDIUM_CACHE_TOUCH_SIZE: usize = 32_768;
 
 // Cleanup tuning.
 const MAX_INITIAL_CACHE_CAPACITY: usize = 16_384;
-const INLINE_MAINTENANCE_INTERVAL_MS: u64 = 1000;
+const INLINE_MAINTENANCE_INTERVAL_MS: u64 = 50;
 const INLINE_EXPIRED_SWEEP_BATCH: usize = 512;
 const INLINE_EVICTION_SAMPLE_SIZE: usize = 512;
-const INLINE_EVICTION_MAX_BATCH: usize = 512;
+const INLINE_EVICTION_MAX_BATCH: usize = 4096;
 const EVICT_HIGH_WATERMARK_PERCENT: usize = 95;
 const EVICT_LOW_WATERMARK_PERCENT: usize = 85;
 const EXPIRED_SWEEP_BATCH: usize = 2048;
@@ -760,10 +760,15 @@ impl Cache {
 
         let current_size = cache_map.len();
         let evicted = if current_size > cache_size {
-            let evict_target = current_size
-                .saturating_sub(cache_size)
+            let excess = current_size.saturating_sub(cache_size);
+            let headroom = (cache_size / 100).clamp(1, 512).min(cache_size / 2);
+            let evict_target = excess
+                .saturating_add(headroom)
                 .min(INLINE_EVICTION_MAX_BATCH);
-            Self::evict_lru_sampled(cache_map, evict_target, INLINE_EVICTION_SAMPLE_SIZE)
+            let sample_size = evict_target
+                .saturating_mul(2)
+                .clamp(INLINE_EVICTION_SAMPLE_SIZE, EVICTION_SAMPLE_SIZE);
+            Self::evict_lru_sampled(cache_map, evict_target, sample_size)
         } else {
             0
         };

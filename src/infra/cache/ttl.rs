@@ -13,6 +13,7 @@
 
 use std::hash::Hash;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ahash::RandomState as AHashBuilder;
 use dashmap::{DashMap, Entry};
@@ -46,6 +47,8 @@ where
     K: Eq + Hash,
 {
     map: Arc<DashMap<K, TtlCacheEntry<V>, AHashBuilder>>,
+    len: Arc<AtomicUsize>,
+    sample_cursor: Arc<AtomicUsize>,
 }
 
 impl<K, V> Clone for TtlCache<K, V>
@@ -55,6 +58,8 @@ where
     fn clone(&self) -> Self {
         Self {
             map: self.map.clone(),
+            len: self.len.clone(),
+            sample_cursor: self.sample_cursor.clone(),
         }
     }
 }
@@ -72,19 +77,46 @@ where
                 capacity,
                 AHashBuilder::default(),
             )),
+            len: Arc::new(AtomicUsize::new(0)),
+            sample_cursor: Arc::new(AtomicUsize::new(0)),
         }
     }
 
-    /// Current number of cached entries.
+    #[inline]
+    fn sub_len(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let mut current = self.len.load(Ordering::Relaxed);
+        while current > 0 {
+            let next = current.saturating_sub(count);
+            match self.len.compare_exchange_weak(
+                current,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    #[inline]
+    fn dec_len(&self) {
+        self.sub_len(1);
+    }
+
+    /// Current number of cached entries (O(1) lock-free).
     #[inline]
     pub fn len(&self) -> usize {
-        self.map.len()
+        self.len.load(Ordering::Relaxed)
     }
 
     /// Returns true when cache has no entries.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
+        self.len() == 0
     }
 }
 
@@ -116,12 +148,16 @@ where
                 existing.last_access_ms = last_access_ms;
             }
             Entry::Vacant(e) => {
-                e.insert(TtlCacheEntry {
+                // Keep the shard write lock held while incrementing `len` so
+                // concurrent `remove` / `clear` calls observing this entry
+                // always happen after the increment.
+                let _entry = e.insert(TtlCacheEntry {
                     value,
                     cache_time_ms,
                     expire_at_ms,
                     last_access_ms,
                 });
+                self.len.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -163,9 +199,13 @@ where
         let entry = self.map.get(key)?;
         if entry.expire_at_ms <= now_ms {
             drop(entry);
-            let _ = self
+            if self
                 .map
-                .remove_if(key, |_, existing| existing.expire_at_ms <= now_ms);
+                .remove_if(key, |_, existing| existing.expire_at_ms <= now_ms)
+                .is_some()
+            {
+                self.dec_len();
+            }
             return Some(TtlCacheLookup::Expired);
         }
 
@@ -192,29 +232,52 @@ where
     /// Remove one entry only when already expired at `now_ms`.
     #[inline]
     pub fn remove_if_expired(&self, key: &K, now_ms: u64) -> bool {
-        self.map
+        let removed = self
+            .map
             .remove_if(key, |_, existing| existing.expire_at_ms <= now_ms)
-            .is_some()
+            .is_some();
+        if removed {
+            self.dec_len();
+        }
+        removed
     }
 
     /// Remove one entry by key.
     #[inline]
     pub fn remove(&self, key: &K) -> bool {
-        self.map.remove(key).is_some()
+        let removed = self.map.remove(key).is_some();
+        if removed {
+            self.dec_len();
+        }
+        removed
     }
 
     /// Remove one entry only when the current entry matches `predicate`.
     #[inline]
     pub fn remove_if(&self, key: &K, predicate: impl FnOnce(&TtlCacheEntry<V>) -> bool) -> bool {
-        self.map
+        let removed = self
+            .map
             .remove_if(key, |_, existing| predicate(existing))
-            .is_some()
+            .is_some();
+        if removed {
+            self.dec_len();
+        }
+        removed
     }
 
-    /// Remove all cached entries.
+    /// Remove all cached entries and shrink shard tables so heap pages can be
+    /// reclaimed by the allocator.
     #[inline]
     pub fn clear(&self) {
-        self.map.clear();
+        for shard in self.map.shards() {
+            let mut guard = shard.write();
+            let removed = guard.len();
+            guard.clear();
+            guard.shrink_to(0, |_| 0);
+            if removed > 0 {
+                self.sub_len(removed);
+            }
+        }
     }
 }
 
@@ -229,12 +292,27 @@ where
             return 0;
         }
 
-        let mut expired_keys = Vec::with_capacity(batch);
-        for item in self.map.iter() {
-            if item.value().expire_at_ms <= now_ms {
-                expired_keys.push(item.key().clone());
-                if expired_keys.len() >= batch {
-                    break;
+        let shards = self.map.shards();
+        let shard_count = shards.len();
+        if shard_count == 0 {
+            return 0;
+        }
+
+        let start = self.sample_cursor.fetch_add(1, Ordering::Relaxed) % shard_count;
+        let mut expired_keys = Vec::with_capacity(batch.min(self.len()));
+        'outer: for offset in 0..shard_count {
+            let shard = shards[(start + offset) % shard_count].read();
+            // SAFETY: Holding the shard read lock prevents concurrent table
+            // mutation or reallocation while iterating raw buckets.
+            unsafe {
+                for bucket in shard.iter() {
+                    let (key, value) = bucket.as_ref();
+                    if value.get().expire_at_ms <= now_ms {
+                        expired_keys.push(key.clone());
+                        if expired_keys.len() >= batch {
+                            break 'outer;
+                        }
+                    }
                 }
             }
         }
@@ -246,6 +324,7 @@ where
                 .remove_if(&key, |_, existing| existing.expire_at_ms <= now_ms)
                 .is_some()
             {
+                self.dec_len();
                 removed += 1;
             }
         }
@@ -253,13 +332,36 @@ where
         removed
     }
 
-    /// Collect up to `limit` key + last-access pairs for sampled LRU eviction.
+    /// Collect up to `limit` key + last-access pairs for sampled LRU eviction,
+    /// rotating across DashMap shards to avoid shard-0 bias.
     #[inline]
     pub fn sample_last_access(&self, limit: usize) -> Vec<(K, u64)> {
-        let cap = self.map.len().min(limit);
+        if limit == 0 {
+            return Vec::new();
+        }
+
+        let shards = self.map.shards();
+        let shard_count = shards.len();
+        if shard_count == 0 {
+            return Vec::new();
+        }
+
+        let start = self.sample_cursor.fetch_add(1, Ordering::Relaxed) % shard_count;
+        let cap = self.len().min(limit);
         let mut sample = Vec::with_capacity(cap);
-        for item in self.map.iter().take(limit) {
-            sample.push((item.key().clone(), item.value().last_access_ms));
+        for offset in 0..shard_count {
+            let shard = shards[(start + offset) % shard_count].read();
+            // SAFETY: Holding the shard read lock prevents concurrent table
+            // mutation or reallocation while iterating raw buckets.
+            unsafe {
+                for bucket in shard.iter() {
+                    let (key, value) = bucket.as_ref();
+                    sample.push((key.clone(), value.get().last_access_ms));
+                    if sample.len() >= limit {
+                        return sample;
+                    }
+                }
+            }
         }
         sample
     }
@@ -270,7 +372,7 @@ where
     where
         V: Clone,
     {
-        let mut entries = Vec::with_capacity(self.map.len());
+        let mut entries = Vec::with_capacity(self.len());
         for item in self.map.iter() {
             let value = item.value();
             entries.push((
@@ -407,5 +509,58 @@ mod tests {
         assert_eq!(stored.cache_time_ms, 30);
         assert_eq!(stored.expire_at_ms, 40);
         assert_eq!(stored.last_access_ms, 31);
+    }
+
+    #[test]
+    fn test_atomic_len_and_clear_shrink_stay_consistent() {
+        let cache = TtlCache::with_capacity(64);
+        for i in 0..256u32 {
+            cache.insert_or_update(format!("k-{i}"), i, 10, 100);
+        }
+        assert_eq!(cache.len(), 256);
+        // Overwrite existing key must not increment length.
+        cache.insert_or_update("k-0".to_string(), 999, 10, 100);
+        assert_eq!(cache.len(), 256);
+        assert!(cache.remove(&"k-1".to_string()));
+        assert!(!cache.remove(&"k-1".to_string()));
+        assert_eq!(cache.len(), 255);
+
+        let s1 = cache.sample_last_access(32);
+        let s2 = cache.sample_last_access(32);
+        assert_eq!(s1.len(), 32);
+        assert_eq!(s2.len(), 32);
+        assert_ne!(s1, s2, "shard rotation should advance starting shard");
+
+        cache.clear();
+        assert_eq!(cache.len(), 0);
+        assert!(cache.is_empty());
+        assert_eq!(cache.map.capacity(), 0);
+    }
+
+    #[test]
+    fn test_concurrent_insert_remove_clear_keeps_atomic_len_consistent() {
+        let cache = TtlCache::with_capacity(32);
+        std::thread::scope(|scope| {
+            for worker in 0..4u32 {
+                let cache = cache.clone();
+                scope.spawn(move || {
+                    for i in 0..500u32 {
+                        let key = format!("w{worker}-k{}", i % 128);
+                        cache.insert_or_update(key.clone(), i, 10, 100);
+                        if i % 3 == 0 {
+                            cache.remove(&key);
+                        }
+                        if worker == 0 && i % 100 == 0 {
+                            cache.clear();
+                        }
+                    }
+                });
+            }
+        });
+
+        assert_eq!(cache.len(), cache.map.len());
+        cache.clear();
+        assert_eq!(cache.len(), 0);
+        assert_eq!(cache.map.len(), 0);
     }
 }
